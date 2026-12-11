@@ -25,6 +25,7 @@ import { DEFAULT_MODEL_CONFIG, type ModelConfig } from '@/lib/ml/model-config';
 import { parallelMap } from '@/lib/ml/parallel';
 import { classifyMlError, describeMlError } from '@/lib/ml/errors';
 import { shouldAbortRun } from '@/lib/ml/circuit-breaker';
+import { RUN_SETTINGS } from '@/lib/ml/run-settings';
 import type {
   VerifyModelConnectionMessage,
   ModelConnectionResult,
@@ -163,7 +164,8 @@ async function handleAnnotationPipeline(task: RunAnnotationPipelineMessage) {
   const pdfUrl = '';
 
   // Filter out blocks that are too short
-  const processableBlocks = blocks.filter((b) => b.text.length >= 50);
+  const settings = RUN_SETTINGS[provider];
+  const processableBlocks = blocks.filter((b) => b.text.length >= settings.minBlockChars);
   console.log(
     `[offscreen] ${processableBlocks.length} blocks to process (${blocks.length - processableBlocks.length} skipped as too short)`,
   );
@@ -181,7 +183,7 @@ async function handleAnnotationPipeline(task: RunAnnotationPipelineMessage) {
 
   if (provider === 'anthropic' || provider === 'openai') {
     // Parallel execution for remote APIs (benefits from concurrent requests)
-    const CONCURRENCY = provider === 'anthropic' ? 5 : 3;
+    const CONCURRENCY = settings.concurrency;
     let completed = 0;
     // Circuit-breaker: consecutive settle-order failures, reset by any success.
     let consecutiveFailures = 0;

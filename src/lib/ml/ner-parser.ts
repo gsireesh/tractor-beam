@@ -83,15 +83,8 @@ export function extractEntities(
   return entities;
 }
 
-function findEntityCoords(
-  entityText: string,
-  block: VisualBlock,
-  searchFrom: number,
-): { coords: PdfBox[]; endIndex: number } | null {
-  const startChar = block.text.indexOf(entityText, searchFrom);
-  if (startChar === -1) return null;
-  const endChar = startChar + entityText.length;
-
+/** Boxes covering characters [startChar, endChar) of the block, clipped per item. */
+function coordsForSpan(block: VisualBlock, startChar: number, endChar: number): PdfBox[] {
   const coords: PdfBox[] = [];
   for (let i = 0; i < block.itemOffsets.length; i++) {
     const itemStart = block.itemOffsets[i];
@@ -112,8 +105,47 @@ function findEntityCoords(
       });
     }
   }
+  return mergeAdjacentBoxes(coords);
+}
 
-  return { coords: mergeAdjacentBoxes(coords), endIndex: endChar };
+export interface LocatedEntity {
+  text: string;
+  className: string;
+  classId: string;
+  /** Character offset in the block text where the entity starts. */
+  start: number;
+  /** Character offset just past the entity's end. */
+  end: number;
+}
+
+/**
+ * Find each tagged entity in the block text. Entities are searched for in
+ * order, each starting where the previous located one ended, so a repeated
+ * string maps to successive occurrences. An entity that can't be found (or that
+ * `isLocatable` rejects) is skipped, and the search position doesn't move.
+ *
+ * This is the matching rule external consumers reproduce (see the
+ * extraction-payload example requests), so it is kept free of PDF geometry.
+ */
+export function locateEntities(
+  nerOutput: string,
+  blockText: string,
+  schema: Schema,
+  isLocatable: (start: number, end: number) => boolean = () => true,
+): LocatedEntity[] {
+  const located: LocatedEntity[] = [];
+  let searchFrom = 0;
+  for (const entity of extractEntities(nerOutput, schema)) {
+    const start = blockText.indexOf(entity.text, searchFrom);
+    const end = start + entity.text.length;
+    if (start === -1 || !isLocatable(start, end)) {
+      console.log(`[ner-parser] Could not locate "${entity.text}" in block text`);
+      continue;
+    }
+    located.push({ ...entity, start, end });
+    searchFrom = end;
+  }
+  return located;
 }
 
 function mergeAdjacentBoxes(boxes: PdfBox[]): PdfBox[] {
@@ -147,32 +179,25 @@ export function parseSingleBlockNerOutput(
   schema: Schema,
   pdfUrl: string,
 ): MlAnnotation[] {
-  const entities = extractEntities(nerOutput, schema);
-  const annotations: MlAnnotation[] = [];
-  let searchFrom = 0;
+  // An entity counts as located only if it covers at least one item box, the
+  // same rule as before locateEntities was split out.
+  const located = locateEntities(
+    nerOutput,
+    block.text,
+    schema,
+    (start, end) => coordsForSpan(block, start, end).length > 0,
+  );
 
-  console.log(`[ner-parser] Block ${block.blockId}: found ${entities.length} entities in output`);
+  console.log(`[ner-parser] Block ${block.blockId}: located ${located.length} entities`);
 
-  for (const entity of entities) {
-    const result = findEntityCoords(entity.text, block, searchFrom);
-    if (!result || result.coords.length === 0) {
-      console.log(`[ner-parser] Could not locate "${entity.text}" in block text`);
-      continue;
-    }
-
-    annotations.push({
-      id: crypto.randomUUID(),
-      text: entity.text,
-      className: entity.className,
-      classId: entity.classId,
-      coords: result.coords,
-      pdfUrl,
-      blockId: block.blockId,
-      createdAt: Date.now(),
-    });
-
-    searchFrom = result.endIndex;
-  }
-
-  return annotations;
+  return located.map((entity) => ({
+    id: crypto.randomUUID(),
+    text: entity.text,
+    className: entity.className,
+    classId: entity.classId,
+    coords: coordsForSpan(block, entity.start, entity.end),
+    pdfUrl,
+    blockId: block.blockId,
+    createdAt: Date.now(),
+  }));
 }

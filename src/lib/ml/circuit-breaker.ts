@@ -10,9 +10,10 @@
  * Pure and network-free so the policy is unit-testable without the offscreen.
  */
 import { describeMlError, type MlErrorClass } from './errors';
+import { FAILURE_THRESHOLD } from './run-settings';
 
-/** Consecutive per-block failures that trip the breaker. */
-export const FAILURE_THRESHOLD = 3;
+// Re-exported so existing importers keep working; defined in run-settings.
+export { FAILURE_THRESHOLD };
 
 export function shouldAbortRun(params: {
   /** Consecutive failures so far, including the one just recorded. */

@@ -5,6 +5,7 @@
 // at compile time, so it adds no load.
 import type { MLCEngine } from '@mlc-ai/web-llm';
 import { type ChatMessage, DEFAULT_WEBLLM_MODEL, type ProgressCallback } from './types';
+import { RUN_SETTINGS } from './run-settings';
 
 // ChatMessage now lives in ./types (shared primitive). Re-exported here so the
 // existing `from './webllm-runner'` importers keep working during the refactor.
@@ -63,7 +64,12 @@ export class WebLlmRunner {
    * Run a chat completion. Thin wrapper around the OpenAI-compatible API.
    * Returns the raw API response.
    */
-  async run(messages: ChatMessage[], requestId?: string, maxTokens = 1024, timeoutMs = 60_000) {
+  async run(
+    messages: ChatMessage[],
+    requestId?: string,
+    maxTokens = RUN_SETTINGS.webllm.maxTokens,
+    timeoutMs = RUN_SETTINGS.webllm.timeoutMs,
+  ) {
     const engine = await this.ensureEngine(requestId);
     const completionPromise = engine.chat.completions.create({
       messages,
