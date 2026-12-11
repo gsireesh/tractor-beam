@@ -2,9 +2,9 @@ import { Instance, Schema, VisualBlock } from '@/lib/definitions.ts';
 
 export const DEFAULT_NER_SYSTEM_PROMPT = `You are performing NER on text that will be given to you in chat messages. The schema will be given to you later in this message.
 
-For each chat message received, return the original text of the chat message, but surround named entities with XML tags, where the tag name indicates the class of the named entity. For instance, if the schema contains person and date classes, your input/output pair would be:
+For each chat message received, return the original text of the chat message, but surround named entities with <ENT> tags, where the type attribute is the name of the entity's class, spelled exactly as in the schema. For instance, if the schema contains Person and Date classes, your input/output pair would be:
 Input: "Pierre Vinken, 61 years old, will join the board as a nonexecutive director Nov. 29."
-Output: "<PER>Pierre Vinken</PER>, 61 years old, will join the board as a nonexecutive director <DATE>Nov. 29</DATE>"
+Output: "<ENT type="Person">Pierre Vinken</ENT>, 61 years old, will join the board as a nonexecutive director <ENT type="Date">Nov. 29</ENT>"
 
 Return ONLY the annotated text. Do not add any explanation or commentary.
 `;
@@ -15,11 +15,6 @@ export function selectExamples<T>(instances: T[]) {
   } else {
     return [];
   }
-}
-
-export function abbreviateClassName(className: string) {
-  const abbreviated_parts = className.split(' ').map((part) => part.slice(0, 3).toUpperCase());
-  return abbreviated_parts.join('_');
 }
 
 export function constructSchemaNERPrompt(schema: Schema) {
@@ -35,9 +30,7 @@ export function constructSchemaNERPrompt(schema: Schema) {
         .map((instance) => instance.text),
     );
 
-    const abbreviatedClassName = abbreviateClassName(schemaClass.name);
-
-    return `${schemaClass.name} (${abbreviatedClassName}): ${schemaClass.description}\nPositive examples: ${positiveExamples.join(', ')}\nNegative examples: ${negativeExamples.join(', ')}`;
+    return `${schemaClass.name}: ${schemaClass.description}\nPositive examples: ${positiveExamples.join(', ')}\nNegative examples: ${negativeExamples.join(', ')}`;
   });
 
   // Task-global instructions (document type, domain conventions, ...) are
