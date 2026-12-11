@@ -1,31 +1,82 @@
 import type { VisualBlock, MlAnnotation, PdfBox } from '@/lib/definitions';
 import type { Schema } from '@/lib/definitions';
-import { abbreviateClassName } from '@/lib/ml/prompting';
+type ClassRef = { className: string; classId: string };
 
-function extractEntities(
+const XML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  quot: '"',
+  apos: "'",
+  lt: '<',
+  gt: '>',
+};
+
+/** Decode the XML entities a model may write inside an attribute value (`&amp;`, `&#39;`, …). */
+function decodeXmlEntities(value: string): string {
+  return value.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, body: string) => {
+    if (body[0] === '#') {
+      const code =
+        body[1] === 'x' || body[1] === 'X'
+          ? parseInt(body.slice(2), 16)
+          : parseInt(body.slice(1), 10);
+      return Number.isNaN(code) ? whole : String.fromCodePoint(code);
+    }
+    return XML_ENTITIES[body.toLowerCase()] ?? whole;
+  });
+}
+
+/**
+ * Normalize a class name for the fallback match. Only folds differences that
+ * never distinguish two real class names: Unicode compatibility forms (NFKC —
+ * e.g. full-width letters, non-breaking spaces), surrounding/repeated
+ * whitespace, and letter case. Unlike the old 3-letter abbreviation, this keeps
+ * every word and every character, so distinct names stay distinct.
+ */
+export function normalizeClassName(name: string): string {
+  return name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/**
+ * Build a lookup from a model-written `type` value to a schema class. Two tiers:
+ *  1. Exact match on the class name (after XML-entity decoding).
+ *  2. Normalized match, but ONLY when exactly one class normalizes to that key.
+ *     If two classes differ only by case/whitespace ("Material" vs "material"),
+ *     the normalized key is ambiguous and is not used — an inexact spelling then
+ *     resolves to nothing rather than to an arbitrary class.
+ */
+export function buildClassResolver(schema: Schema): (typeValue: string) => ClassRef | undefined {
+  const exact = new Map<string, ClassRef>();
+  const normalized = new Map<string, ClassRef | null>(); // null = ambiguous
+  for (const cls of schema.classes) {
+    const ref = { className: cls.name, classId: cls.id };
+    if (!exact.has(cls.name)) exact.set(cls.name, ref);
+    const key = normalizeClassName(cls.name);
+    normalized.set(key, normalized.has(key) ? null : ref);
+  }
+  return (typeValue) => {
+    const decoded = decodeXmlEntities(typeValue);
+    return exact.get(decoded) ?? normalized.get(normalizeClassName(decoded)) ?? undefined;
+  };
+}
+
+// <ENT type="Class Name">entity</ENT>. The closing quote must match the opening
+// one (backreference), so a name like "Author's affiliation" in double quotes
+// survives. `s` lets entity text span newlines.
+const ENT_PATTERN = /<ENT\s+type\s*=\s*(["'])(.*?)\1\s*>(.*?)<\/ENT>/gis;
+
+export function extractEntities(
   content: string,
   schema: Schema,
 ): { text: string; className: string; classId: string }[] {
   const entities: { text: string; className: string; classId: string }[] = [];
+  const resolve = buildClassResolver(schema);
 
-  // Build tag-to-class lookup from schema
-  const tagToClass = new Map<string, { className: string; classId: string }>();
-  for (const cls of schema.classes) {
-    const tag = abbreviateClassName(cls.name);
-    tagToClass.set(tag.toUpperCase(), { className: cls.name, classId: cls.id });
-    console.log(`[ner-parser] Registered tag <${tag}> for class "${cls.name}"`);
-  }
-
-  // Match any XML-like tags in the output, then look up against schema
-  const anyTagPattern = /<([A-Z][A-Z0-9_]*)>(.*?)<\/\1>/gi;
-  let match;
-  while ((match = anyTagPattern.exec(content)) !== null) {
-    const foundTag = match[1].toUpperCase();
-    const cls = tagToClass.get(foundTag);
+  for (const match of content.matchAll(ENT_PATTERN)) {
+    const [, , typeValue, text] = match;
+    const cls = resolve(typeValue);
     if (cls) {
-      entities.push({ text: match[2], className: cls.className, classId: cls.classId });
+      entities.push({ text, className: cls.className, classId: cls.classId });
     } else {
-      console.log(`[ner-parser] Unknown tag <${match[1]}> with text "${match[2]}" — not in schema`);
+      console.log(`[ner-parser] Unknown type="${typeValue}" with text "${text}" — not in schema`);
     }
   }
 
