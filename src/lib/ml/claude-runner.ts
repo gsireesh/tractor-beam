@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import type { ChatMessage } from './webllm-runner';
 import type { ProgressCallback } from './types';
 import { CLAUDE_MODELS, DEFAULT_CLAUDE_MODEL } from './types';
+import { RUN_SETTINGS } from './run-settings';
 
 /** Anthropic provider configuration block (composed into ModelConfig). */
 export interface AnthropicConfig {
@@ -23,6 +24,34 @@ export const DEFAULT_ANTHROPIC_CONFIG: AnthropicConfig = {
   apiKey: null,
   baseUrl: 'https://api.anthropic.com',
 };
+
+/**
+ * The exact Messages API request body ClaudeRunner sends. Pure, so tests and
+ * the extraction-payload example requests use the same code as real runs.
+ *
+ * Anthropic takes the system prompt as its own parameter, not a message, and
+ * the ephemeral cache breakpoint is applied here — a provider-specific concern
+ * owned by this runner, not the shared neutral ChatMessage.
+ */
+export function buildAnthropicRequest(
+  messages: ChatMessage[],
+  model: string,
+  maxTokens: number,
+): Anthropic.MessageCreateParamsNonStreaming {
+  const systemMessage = messages.find((m) => m.role === 'system');
+  const turns = messages
+    .filter((m) => m.role !== 'system')
+    .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
+
+  return {
+    model,
+    max_tokens: maxTokens,
+    system: systemMessage
+      ? [{ type: 'text', text: systemMessage.content, cache_control: { type: 'ephemeral' } }]
+      : undefined,
+    messages: turns,
+  };
+}
 
 export class ClaudeRunner {
   private apiKey: string | null = null;
@@ -57,7 +86,12 @@ export class ClaudeRunner {
    * SDK. Returns a response shaped like WebLLM's ChatCompletion so the pipeline
    * can treat every runner uniformly.
    */
-  async run(messages: ChatMessage[], _requestId?: string, maxTokens = 2048, timeoutMs = 60_000) {
+  async run(
+    messages: ChatMessage[],
+    _requestId?: string,
+    maxTokens = RUN_SETTINGS.anthropic.maxTokens,
+    timeoutMs = RUN_SETTINGS.anthropic.timeoutMs,
+  ) {
     const apiKey = this.ensureApiKey();
     const client = new Anthropic({
       apiKey,
@@ -67,23 +101,7 @@ export class ClaudeRunner {
       dangerouslyAllowBrowser: true,
     });
 
-    // Anthropic takes the system prompt as its own parameter, not a message, and
-    // the ephemeral cache breakpoint is applied here — a provider-specific concern
-    // owned by this runner, not the shared neutral ChatMessage.
-    const systemMessage = messages.find((m) => m.role === 'system');
-    const turns = messages
-      .filter((m) => m.role !== 'system')
-      .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
-
-    const request: Anthropic.MessageCreateParamsNonStreaming = {
-      model: this.model,
-      max_tokens: maxTokens,
-      system: systemMessage
-        ? [{ type: 'text', text: systemMessage.content, cache_control: { type: 'ephemeral' } }]
-        : undefined,
-      messages: turns,
-    };
-
+    const request = buildAnthropicRequest(messages, this.model, maxTokens);
     const message = await client.messages.create(request, { timeout: timeoutMs });
 
     const text =

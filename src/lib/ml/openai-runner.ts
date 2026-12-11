@@ -10,6 +10,7 @@
 import OpenAI from 'openai';
 import type { ChatMessage } from './webllm-runner';
 import type { ProgressCallback } from './types';
+import { RUN_SETTINGS } from './run-settings';
 
 /**
  * OpenAI-compatible provider configuration block (composed into ModelConfig).
@@ -33,6 +34,30 @@ export const DEFAULT_OPENAI_CONFIG: OpenAiConfig = {
  * Ollama/Together/OpenRouter endpoint will serve entirely different ids).
  */
 export const OPENAI_MODELS = ['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-luna'] as const;
+
+/**
+ * The exact /v1/chat/completions request body OpenAiRunner sends. Pure, so tests
+ * and the extraction-payload example requests use the same code as real runs.
+ */
+export function buildOpenAiRequest(
+  messages: ChatMessage[],
+  model: string,
+  maxTokens: number,
+): OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming {
+  return {
+    model,
+    messages: messages.map((m) => ({
+      role: m.role,
+      content: m.content,
+    })) as OpenAI.Chat.Completions.ChatCompletionMessageParam[],
+    // `max_completion_tokens`, not the deprecated `max_tokens`: OpenAI's o-series
+    // and GPT-5 models (our defaults) reject `max_tokens` with a 400. Modern
+    // OpenAI-compatible servers (vLLM, OpenRouter, Together) accept this too;
+    // older ones that only know `max_tokens` ignore the unknown field (no cap)
+    // rather than erroring — a better failure mode than hard-breaking OpenAI.
+    max_completion_tokens: maxTokens,
+  };
+}
 
 export class OpenAiRunner {
   private apiKey: string | null = null;
@@ -59,7 +84,12 @@ export class OpenAiRunner {
    * endpoint (Ollama, Together, OpenRouter, OpenAI proper). Returns a response
    * shaped like WebLLM's ChatCompletion so the pipeline treats runners uniformly.
    */
-  async run(messages: ChatMessage[], _requestId?: string, maxTokens = 2048, timeoutMs = 60_000) {
+  async run(
+    messages: ChatMessage[],
+    _requestId?: string,
+    maxTokens = RUN_SETTINGS.openai.maxTokens,
+    timeoutMs = RUN_SETTINGS.openai.timeoutMs,
+  ) {
     if (!this.baseUrl) {
       throw new Error('OpenAI-compatible base URL not configured. Set it in Model Configuration.');
     }
@@ -71,19 +101,9 @@ export class OpenAiRunner {
       timeout: timeoutMs,
     });
 
-    const completion = await client.chat.completions.create({
-      model: this.model,
-      messages: messages.map((m) => ({
-        role: m.role,
-        content: m.content,
-      })) as OpenAI.Chat.Completions.ChatCompletionMessageParam[],
-      // `max_completion_tokens`, not the deprecated `max_tokens`: OpenAI's o-series
-      // and GPT-5 models (our defaults) reject `max_tokens` with a 400. Modern
-      // OpenAI-compatible servers (vLLM, OpenRouter, Together) accept this too;
-      // older ones that only know `max_tokens` ignore the unknown field (no cap)
-      // rather than erroring — a better failure mode than hard-breaking OpenAI.
-      max_completion_tokens: maxTokens,
-    });
+    const completion = await client.chat.completions.create(
+      buildOpenAiRequest(messages, this.model, maxTokens),
+    );
 
     const content = completion.choices[0]?.message?.content ?? '';
     return {
